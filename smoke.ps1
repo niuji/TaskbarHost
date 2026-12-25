@@ -5,7 +5,7 @@ $bad="bin\plugins\Bad956.exe"
 if ((Test-Path $test) -or (Test-Path $bad) -or (Get-Process TaskbarHost -ErrorAction SilentlyContinue)) { throw "Test paths or host busy" }
 $dir=New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))
 foreach($v in "First","Second","Hang","Fail"){
-    $body='System.Console.WriteLine("'+$v+'");'
+    $body='System.Console.WriteLine("{\"text\":\"'+$v+'\"}");'
     if($v -eq 'Hang'){ $body='System.Threading.Thread.Sleep(30000);' }
     if($v -eq 'Fail'){ $body='System.Environment.Exit(42);' }
     "class Sample {static void Main() { $body }}" | Set-Content "$dir\test.cs" -Encoding ascii

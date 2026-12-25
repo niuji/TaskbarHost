@@ -55,6 +55,18 @@ class Mouse {
         } finally { Marshal.FreeHGlobal(detail); SetupDiDestroyDeviceInfoList(set); }
         return null;
     }
+    internal static string Format(string value) {
+        int level;
+        bool low=value!=null && int.TryParse(value.TrimEnd('%'),out level) && level<=20;
+        string colors=low?",\"color\":\"#B7181F\",\"darkColor\":\"#FF7272\"":"";
+        string tip=value==null?"无法读取电量":"剩余电量 "+value;
+        string icon=low?"battery":"mouse";
+        string accent=low?"#B7181F":value==null?"#996000":"#1264B0";
+        string darkAccent=low?"#FF7272":value==null?"#FFD078":"#99CDFF";
+        return "{\"icon\":\"mouse\",\"text\":\""+(value??"?")+"\",\"refresh\":30"+colors+
+            ",\"tooltip\":{\"title\":\"无线鼠标\",\"text\":\""+tip+"\",\"icon\":\""+icon+
+            "\",\"iconColor\":\""+accent+"\",\"darkIconColor\":\""+darkAccent+"\""+colors+"}}";
+    }
     static void Main() {
         Console.OutputEncoding=new UTF8Encoding(false);
         string value=null;
@@ -62,6 +74,6 @@ class Mouse {
         var worker=new Thread(delegate() { try { value=Query(); } catch(Exception) {} });
         worker.IsBackground=true;
         worker.Start();
-        Console.WriteLine("鼠标 "+(worker.Join(1800) ? value ?? "?" : "?"));
+        Console.WriteLine(Format(worker.Join(1800) ? value : null));
     }
 }

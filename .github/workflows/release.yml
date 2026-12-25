@@ -28,7 +28,7 @@ jobs:
               throw 'Expected a version tag such as v1.0.1'
             }
           }
-          ./build.ps1
+          ./build.ps1 -Test
           $zip = "TaskbarHost-$version-win-x64.zip"
           $files = @('TaskbarHost.exe', 'plugins/Mouse.exe')
           foreach ($file in $files) {

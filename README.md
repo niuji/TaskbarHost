@@ -32,13 +32,62 @@ git push origin v1.0.1
 每个插件的源码独立放在 `plugins/<插件名>/` 下。也可以在其他项目中开发，编译后将单文件 EXE 直接放入 `bin/plugins/` 顶层。
 
 - 仅放入你信任的单文件 Windows 控制台 EXE（最大 16 MiB）。名称即标识，不区分大小写。插件使用当前用户权限运行，进程隔离不提供权限沙箱。禁止创建子进程、弹窗、等待交互或依赖同目录文件。宿主从临时目录中的随机名称副本执行，不传参数。
-- 每次采样启动一次进程，向标准输出写一行 UTF-8 短文本，连同换行最多 48 个 UTF-16 代码单元，退出码 0。请在 3 秒内退出。默认约每秒一次，名为 Mouse 的设备插件约 30 秒一次。失败时显示名称和问号，约 10 秒后重试。退出、替换、停用、卸载时宿主可直接结束该进程。
+- 每次采样启动一次进程，标准输出只接受一行 UTF-8 JSON 对象，连同换行最多 65536 个 UTF-16 代码单元。插件需在 3 秒内以退出码 0 结束，诊断信息请写入标准错误。默认约每秒刷新。纯文本、JSON 字符串、数组或多个对象均视为失败，宿主显示插件名和问号，约 10 秒后重试。退出、替换、停用、卸载时宿主可直接结束该进程。
 - 每秒扫描 bin\plugins 顶层，连续两次读到相同 SHA-256 才应用新增或替换，内容不变不重复加载。写入锁定时等待，删除后下一次扫描卸载。推荐先写 .tmp 再改名为 .exe，避免无锁分段写入停顿超过扫描周期被误认为已完成。无效替换会显示故障，修正文件即可恢复。不保留上个版本。大量或很大的文件会增加扫描开销。
-- 最小例子见 plugins/Clock/Clock.cs。将其复制为 Hello.cs，把输出改成 `Console.WriteLine("Hello");`，在 PowerShell 中执行下列命令。无需重编或重启宿主。
+- 最小输出示例为 `{"text":"Hello"}`。旧插件需要改为输出 JSON 并重新编译。可将 `plugins/Clock/Clock.cs` 复制为 `Hello.cs`，把输出改成 `Console.WriteLine("{\"text\":\"Hello\"}");`，在 PowerShell 中执行下列命令。无需重编或重启宿主。
 
 ```powershell
 & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /out:bin\plugins\Hello.exe Hello.cs
 ```
+
+### JSON 显示协议
+
+每次输出完整的显示状态。字段名区分大小写。下面是鼠标插件在低电量时输出的一行 JSON。高于 20% 时，插件省略两个颜色字段，电量文字随系统主题变化。读取失败时输出问号和相应提示。
+
+```json
+{"icon":"mouse","text":"18%","color":"#B7181F","darkColor":"#FF7272","refresh":30,"tooltip":{"title":"无线鼠标","text":"剩余电量 18%","icon":"battery","iconColor":"#B7181F","darkIconColor":"#FF7272","color":"#B7181F","darkColor":"#FF7272"}}
+```
+
+也可以组合多段文字和进度条。
+
+```json
+{"icon":"cpu","segments":[{"text":"CPU "},{"text":"42%","color":"#3988DD","bold":true}],"progress":42,"tooltip":{"text":"处理器使用率"},"refresh":2}
+```
+
+| 字段 | 规则 |
+| --- | --- |
+| `icon` | 内置 `mouse`、`cpu`、`battery` 跟随系统主题。也可传入内嵌 PNG 或 SVG。 |
+| `text`、`bold` | 主文本和是否加粗。文本与后续分段合计最多 96 个 UTF-16 代码单元。 |
+| `color`、`darkColor` | `#RRGGBB` 格式，用于文本和进度条填充。深色主题优先使用 `darkColor`，缺省使用 `color`，均未设置时跟随系统。 |
+| `segments` | 最多 16 段，依次拼接在主文本后。每段必须有 `text`，可以单独设置 `color`、`darkColor` 和 `bold`。 |
+| `progress` | 0 到 100 的数值，显示在文字右侧。 |
+| `tooltip` | 可选的悬停提示对象。旧版字符串需改为 `{"text":"提示内容"}`。省略整个字段可关闭提示。 |
+| `refresh` | 采样完成后等待的秒数，范围 0.25 到 86400。宿主每约 250 毫秒检查一次。 |
+
+#### 悬停提示
+
+插件独立设置提示内容和颜色。宿主统一管理字体、圆角、间距、换行和位置。提示框不拦截点击。
+
+| tooltip 字段 | 规则 |
+| --- | --- |
+| `text`、`title` | 正文必填，标题可选。分别最多 200 和 60 个 UTF-16 代码单元，均不含控制字符。 |
+| `icon` | 支持与任务栏相同的内置图标、PNG 和 SVG。省略时沿用任务栏图标。 |
+| `iconColor`、`darkIconColor` | 内置图标颜色和背景圆底的基色。自定义图片保留原色。默认使用主题蓝。 |
+| `color`、`darkColor` | 正文颜色，默认使用系统主题前景色。标题跟随主题。 |
+
+颜色均为 `#RRGGBB`。深色主题优先使用对应的深色字段，缺省时使用通用字段。鼠标插件在正常、低电量、无法读取时分别使用蓝色鼠标、红色电池和琥珀色鼠标图标。
+
+#### 自定义图标
+
+任务栏至少提供图标、文字、文字分段或进度条中的一项。自定义图标可使用 `data:image/png;base64,...`（宽高各不超过 512 像素）、`data:image/svg+xml;base64,...` 或直接传入 SVG 字符串。图片按正方形显示，建议使用透明背景。
+
+```json
+{"icon":"<svg viewBox='0 0 24 24'><circle cx='12' cy='12' r='10' fill='#22AA66'/></svg>","text":"在线"}
+```
+
+SVG 仅支持根元素的 `viewBox`（默认 `0 0 24 24`）和最多 64 个直接子元素 `path`、`circle`、`rect`。在各图形上使用 `fill`、`stroke`（六位十六进制颜色或 `none`）和 `stroke-width`。不支持分组、样式表、变换、脚本或外部资源。
+
+运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Test` 可构建并检查协议、配色、图标、布局和悬停区域。测试无需连接鼠标。
 
 ## 设备和定位
 

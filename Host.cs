@@ -11,22 +11,28 @@ using System.Windows.Automation;
 using System.Windows.Forms;
 
 class Component : IDisposable {
-    public string Name, Version, PathName, Value="?";
+    public string Name, Version, PathName;
+    public Display Value=new Display { text="?" };
     public bool Enabled;
     Process process;
     Task<string> output;
     static string ReadOutput(StreamReader reader) {
-        char[] buffer=new char[49];
-        int n=reader.ReadBlock(buffer,0,buffer.Length);
-        var s=new string(buffer,0,n).Trim();
-        if(n==49 || s.Length==0 || s.Any(Char.IsControl)) throw new InvalidDataException();
+        char[] buffer=new char[1024];
+        var raw=new StringBuilder();
+        int n;
+        while((n=reader.Read(buffer,0,buffer.Length))>0) {
+            if(raw.Length+n>65536) throw new InvalidDataException("Output too long");
+            raw.Append(buffer,0,n);
+        }
+        var s=raw.ToString().Trim();
+        if(s.Length==0 || s.Any(Char.IsControl)) throw new InvalidDataException();
         return s;
     }
     DateTime deadline, next;
 
     public void Toggle() {
         Enabled=!Enabled;
-        Stop(); next=DateTime.MinValue; Value="?";
+        Stop(); next=DateTime.MinValue; Value.Dispose(); Value=new Display { text="?" };
     }
     public void Stop() {
         if(process==null) return;
@@ -36,6 +42,7 @@ class Component : IDisposable {
     }
     public void Dispose() {
         Stop();
+        Value.Dispose();
         try { File.Delete(PathName); } catch(IOException) {}
     }
     public void Tick() {
@@ -59,11 +66,16 @@ class Component : IDisposable {
                 throw new TimeoutException();
             }
             if(process.ExitCode!=0) throw new Exception("exit "+process.ExitCode);
-            Value=output.GetAwaiter().GetResult();
-            next=now.AddSeconds(Name.Equals("Mouse",StringComparison.OrdinalIgnoreCase)?30:0.7);
+            string raw=output.GetAwaiter().GetResult();
+            if(raw!=Value.source) {
+                Display updated=Display.Parse(raw);
+                Value.Dispose();
+                Value=updated;
+            }
+            next=now.AddSeconds(Value.Interval);
             Stop();
         } catch(Exception e) {
-            Value=Name+" ?";
+            Value.Dispose(); Value=new Display { text=Name+" ?" };
             Host.Log(Name+" "+e.Message);
             next=now.AddSeconds(10);
             Stop();
@@ -170,7 +182,7 @@ class Host : ApplicationContext {
         timer.Start();
     }
     protected override void ExitThreadCore() {
-        timer.Stop(); panel.Close();
+        timer.Stop(); panel.Shutdown();
         icon.Visible=false; icon.Dispose();
         foreach(var c in active.Values) c.Dispose();
         try { Directory.Delete(cache); } catch(IOException) {}
@@ -279,7 +291,12 @@ class PanelWindow : NativeWindow {
     string label,last;
     bool light;
 
-    const int LowBattery = 20;
+    readonly HoverTip tip=new HoverTip();
+    public void Shutdown() {
+        Close();
+        tip.Dispose();
+        if(font!=null) font.Dispose();
+    }
     int labelWidth;
 
     static void DrawMouse(Graphics g, Brush ink, float x, float center, float scale) {
@@ -299,34 +316,73 @@ class PanelWindow : NativeWindow {
         g.Restore(state);
     }
 
-    // Measurement and painting use identical advances, including separator spaces.
-    internal static int Render(Graphics g, Component[] items, Font font, float scale, bool darkInk, bool paint) {
-        Brush ink=darkInk?Brushes.Black:Brushes.White;
+    internal static void DrawIcon(Graphics g,IconSegment d,Brush ink,float x,float center,float scale) {
+        if(d.icon=="mouse") { DrawMouse(g,ink,x+1.5f*scale,center,scale); return; }
+        if(d.image!=null) {
+            g.DrawImage(d.image,new RectangleF(x,center-8*scale,16*scale,16*scale));
+            return;
+        }
+        var state=g.Save();
+        g.TranslateTransform(x,center);
+        g.ScaleTransform(scale,scale);
+        g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using(var pen=new Pen(ink,1.3f)) {
+            if(d.icon=="battery") {
+                g.DrawRectangle(pen,1,-4,12,8);
+                g.FillRectangle(ink,14,-2,2,4);
+            } else {
+                g.DrawRectangle(pen,3,-5,10,10);
+                g.FillRectangle(ink,6,-2,4,4);
+                for(int i=-3;i<=3;i+=3) {
+                    g.DrawLine(pen,8+i,-7,8+i,-5);
+                    g.DrawLine(pen,8+i,5,8+i,7);
+                    g.DrawLine(pen,1,i,3,i);
+                    g.DrawLine(pen,13,i,15,i);
+                }
+            }
+        }
+        g.Restore(state);
+    }
+
+    internal static int Render(Graphics g, Component[] items, Font font, float scale, bool light, bool paint) {
+        Color ink=light?Color.Black:Color.White;
         float x=3*scale, center=(int)(28*scale)/2f;
-        using(var warning=new SolidBrush(darkInk?Color.FromArgb(183,24,31):Color.FromArgb(255,114,114)))
+        using(var bold=new Font(font,FontStyle.Bold))
         using(var format=new StringFormat(StringFormat.GenericTypographic)) {
             format.LineAlignment=StringAlignment.Center;
             format.FormatFlags|=StringFormatFlags.MeasureTrailingSpaces;
             g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            Action<string,Brush> write=(text,brush)=>{
-                if(paint) g.DrawString(text,font,brush,new PointF(x,center),format);
-                x+=g.MeasureString(text,font,PointF.Empty,format).Width;
+            Action<string,Color,bool> write=(text,color,strong)=>{
+                if(String.IsNullOrEmpty(text)) return;
+                Font face=strong?bold:font;
+                if(paint) using(var brush=new SolidBrush(color))
+                    g.DrawString(text,face,brush,new PointF(x,center),format);
+                x+=g.MeasureString(text,face,PointF.Empty,format).Width;
             };
             for(int i=0;i<items.Length;i++) {
-                if(i>0) write("   ·   ",ink);
-                var item=items[i];
-                string value=item.Value;
-                bool low=false;
-                if(item.Name.Equals("Mouse",StringComparison.OrdinalIgnoreCase)) {
-                    if(paint) DrawMouse(g,ink,x,center,scale);
-                    x+=17*scale;
-                    if(value.StartsWith("鼠标 ",StringComparison.Ordinal)) value=value.Substring(3);
-                    if(value=="Mouse ?") value="?";
-                    int level;
-                    low=value.EndsWith("%",StringComparison.Ordinal) &&
-                        int.TryParse(value.Substring(0,value.Length-1),out level) && level>=0 && level<=LowBattery;
+                if(i>0) write("   ·   ",ink,false);
+                Display d=items[i].Value;
+                d.left=x;
+                if(d.icon!=null) {
+                    if(paint) DrawIcon(g,d,light?Brushes.Black:Brushes.White,x,center,scale);
+                    x+=16*scale;
+                    if(!String.IsNullOrEmpty(d.text) || d.segments.Length>0) x+=4*scale;
                 }
-                write(value,low?warning:ink);
+                Color color=d.Resolve(light,ink);
+                write(d.text,color,d.bold);
+                if(d.segments!=null) foreach(var part in d.segments)
+                    write(part.text,part.Resolve(light,color),part.bold);
+                if(d.progress.HasValue) {
+                    if(x>d.left) x+=4*scale;
+                    if(paint) {
+                        using(var track=new SolidBrush(Color.FromArgb(60,ink)))
+                            g.FillRectangle(track,x,center-2*scale,40*scale,4*scale);
+                        using(var fill=new SolidBrush(color))
+                            g.FillRectangle(fill,x,center-2*scale,(float)d.progress.Value*0.4f*scale,4*scale);
+                    }
+                    x+=40*scale;
+                }
+                d.right=x;
             }
         }
         return (int)Math.Ceiling(x+3*scale);
@@ -355,6 +411,7 @@ class PanelWindow : NativeWindow {
     }
     public void Close() {
         if(Handle!=IntPtr.Zero) DestroyHandle();
+        tip.ResetTip();
         label=last=null;
     }
     public void Update(Layout l,Component[] items,bool trace) {
@@ -367,8 +424,8 @@ class PanelWindow : NativeWindow {
             font=new Font("Microsoft YaHei UI",size,FontStyle.Regular,GraphicsUnit.Pixel);
             label=null;
         }
-        string s=string.Join(" | ",items.Select(c=>c.Name+"="+c.Value));
-        if(label!=s) {
+        string s=string.Join("\0",items.Select(c=>c.Name+"\0"+(c.Value.source??c.Value.text)));
+        if(label!=s || items.Any(c=>c.Value.right==0)) {
             using(var probe=new Bitmap(1,1))
             using(var g=Graphics.FromImage(probe))
                 labelWidth=Render(g,items,font,l.Scale,true,false);
@@ -391,10 +448,11 @@ class PanelWindow : NativeWindow {
             label=s; light=darkInk;
         }
         if(!SetWindowPos(Handle,IntPtr.Zero,x-b.L,y-b.T,w,height,0x50)) { Close(); return; }
+        tip.Track(l,new Rectangle(x,y,w,height),items,darkInk);
         Layout.Rect actual;
         if(trace && Layout.GetWindowRect(Handle,out actual)) {
             var line=String.Format("gap from {0} child [{1},{2},{3},{4}] dpi {5} darkInk {6} {7}",
-                left,actual.L,actual.T,actual.R,actual.B,l.Scale*96,darkInk,s);
+                left,actual.L,actual.T,actual.R,actual.B,l.Scale*96,darkInk,string.Join(" | ",items.Select(c=>c.Name+"="+c.Value.text)));
             if(line!=last) Host.Log(line);
             last=line;
         }
