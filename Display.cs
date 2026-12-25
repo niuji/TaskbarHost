@@ -36,6 +36,7 @@ public class IconSegment : Segment {
 }
 
 public class TooltipContent : IconSegment {
+    internal bool hideIcon;
     public string title, iconColor, darkIconColor;
     internal void Validate() {
         Check();

@@ -91,7 +91,9 @@ class Host : ApplicationContext {
     readonly HashSet<string> disabled=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     readonly SortedDictionary<string,Component> active=new SortedDictionary<string,Component>(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string,string> pending=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-    readonly NotifyIcon icon=new NotifyIcon();
+    readonly string orderFile=Path.Combine(root,"order.txt");
+    readonly List<string> order=new List<string>();
+    readonly PluginMenu menu=new PluginMenu();
     readonly Timer timer=new Timer { Interval=250 };
     readonly PanelWindow panel=new PanelWindow();
     int ticks;
@@ -138,36 +140,58 @@ class Host : ApplicationContext {
             active[name].Dispose(); active.Remove(name); Log("remove "+name);
         }
     }
-    void Menu(object sender,System.ComponentModel.CancelEventArgs args) {
-        var menu=icon.ContextMenuStrip.Items;
-        while(menu.Count>0) menu[0].Dispose();
-        foreach(var c in active.Values) {
-            var item=new ToolStripMenuItem(c.Name+"   "+c.Value) { Checked=c.Enabled };
-            item.Click+=delegate {
-                Component current;
-                if(!active.TryGetValue(c.Name,out current)) return;
-                current.Toggle();
-                if(current.Enabled) disabled.Remove(c.Name);
-                else disabled.Add(c.Name);
-                try { File.WriteAllLines(settings,disabled); } catch(Exception e) { Log(e.Message); }
-            };
-            menu.Add(item);
-        }
-        menu.Add("打开插件目录",null,delegate { Process.Start("explorer.exe","\""+folder+"\""); });
-        menu.Add("退出",null,delegate { ExitThread(); });
-        args.Cancel=false;
+    Component[] Ordered() {
+        return active.Values.OrderBy(c=>{
+            int index=order.FindIndex(n=>String.Equals(n,c.Name,StringComparison.OrdinalIgnoreCase));
+            return index<0?int.MaxValue:index;
+        }).ToArray();
     }
-    Host() {
+    void Save(string path,IEnumerable<string> values) {
+        try { File.WriteAllLines(path,values); }
+        catch(Exception e) { Log(e.Message); MessageBox.Show("设置仅本次生效，无法写入 "+path,"TaskbarHost"); }
+    }
+    Host(System.Threading.EventWaitHandle openMenu,bool delayUpdates) {
         Directory.CreateDirectory(cache);
         if(File.Exists(settings)) disabled.UnionWith(File.ReadAllLines(settings));
-        icon.Icon=SystemIcons.Application;
-        icon.Text="TaskbarHost · 右键管理组件";
-        icon.ContextMenuStrip=new ContextMenuStrip();
-        icon.ContextMenuStrip.Items.Add("TaskbarHost");
-        icon.ContextMenuStrip.Opening+=Menu;
-        icon.Visible=true;
+        if(File.Exists(orderFile)) order.AddRange(File.ReadAllLines(orderFile));
+        panel.Clicked=delegate(Rectangle anchor,float scale,bool light) {
+            menu.Toggle(anchor,scale,light,Ordered());
+        };
+        menu.Switch=delegate(string name) {
+            Component current;
+            if(!active.TryGetValue(name,out current)) return;
+            current.Toggle();
+            if(current.Enabled) disabled.Remove(name);
+            else disabled.Add(name);
+            Save(settings,disabled);
+        };
+        menu.Reorder=delegate(string[] names) {
+            order.Clear();
+            order.AddRange(names);
+            menu.RefreshItems(Ordered());
+            Save(orderFile,order);
+        };
+        menu.OpenFolder=delegate {
+            try {
+                Directory.CreateDirectory(folder);
+                Process.Start("explorer.exe","\""+folder+"\"");
+            } catch(Exception e) { MessageBox.Show(e.Message,"TaskbarHost"); }
+        };
+        menu.Quit=delegate { ExitThread(); };
+        menu.HostUpdates=new Updates.Channel(root,false,delayUpdates);
+        menu.PluginUpdates=new Updates.Channel(root,true,delayUpdates);
         timer.Tick+=delegate {
             try {
+                if(!trace) {
+                    var package=menu.HostUpdates.Poll();
+                    menu.PluginUpdates.Poll();
+                    if(package!=null && !menu.Visible && !menu.PluginUpdates.Busy) {
+                        try { Updates.Launch(package); }
+                        catch(Exception e) { menu.HostUpdates.Discard(); menu.HostUpdates.Fail(e); return; }
+                        ExitThread();
+                        return;
+                    }
+                }
                 if(ticks++%4==0) Scan();
                 foreach(var c in active.Values) c.Tick();
                 if(probe!=null && probe.IsCompleted) {
@@ -176,14 +200,23 @@ class Host : ApplicationContext {
                     probe=null;
                 }
                 if(probe==null) probe=Task.Run(()=>Layout.Read());
-                panel.Update(DateTime.UtcNow<validUntil?layout:null,active.Values.Where(c=>c.Enabled).ToArray(),trace);
+                var items=Ordered();
+                if(openMenu.WaitOne(0) && !menu.Visible) {
+                    var work=Screen.PrimaryScreen.WorkingArea;
+                    var anchor=new Rectangle(work.Right,work.Bottom,0,0);
+                    float scale=layout==null?1:layout.Scale;
+                    menu.Toggle(anchor,scale,PanelWindow.LightTheme(),items);
+                }
+                if(menu.Visible) menu.RefreshItems(items);
+                panel.Update(DateTime.UtcNow<validUntil?layout:null,items.Where(c=>c.Enabled).ToArray(),trace,menu.Visible);
             } catch(Exception e) { panel.Close(); Log(e.Message); }
         };
         timer.Start();
     }
     protected override void ExitThreadCore() {
         timer.Stop(); panel.Shutdown();
-        icon.Visible=false; icon.Dispose();
+        menu.HostUpdates.Discard();
+        menu.Dispose();
         foreach(var c in active.Values) c.Dispose();
         try { Directory.Delete(cache); } catch(IOException) {}
         Log("exit"); base.ExitThreadCore();
@@ -192,13 +225,19 @@ class Host : ApplicationContext {
     [DllImport("kernel32")] static extern uint SetErrorMode(uint flags);
     [STAThread] static void Main(string[] args) {
         SetErrorMode(0x8003);
+        if(args.Length>0 && args[0]=="--install") {
+            try { Updates.Install(args); } catch(Exception e) { Log(e.Message); }
+            return;
+        }
+        Updates.Cleanup(args);
         SetProcessDpiAwarenessContext(new IntPtr(-4));
         bool first;
+        using(var openMenu=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,"Local\\TaskbarHost956.Menu"))
         using(var mutex=new System.Threading.Mutex(true,"Local\\TaskbarHost956",out first)) {
-            if(!first) return;
+            if(!first) { openMenu.Set(); return; }
             trace=args.Contains("--trace");
             Application.EnableVisualStyles();
-            var host=new Host();
+            var host=new Host(openMenu,args.Contains("--rollback"));
             Timer stop=new Timer();
             int seconds;
             if(trace && args.Length==2 && int.TryParse(args[1],out seconds)) {
@@ -286,6 +325,30 @@ class PanelWindow : NativeWindow {
     [DllImport("gdi32")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
     [DllImport("gdi32")] static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32")] static extern bool DeleteDC(IntPtr dc);
+    public Action<Rectangle,float,bool> Clicked;
+    readonly Component[] fallback={new Component { Name="TaskbarHost",Value=Launcher() }};
+    internal static Display Launcher() {
+        return new Display {
+            icon="launcher", source="launcher", segments=new Segment[0],
+            tooltip=new TooltipContent { text="点击打开菜单", hideIcon=true }
+        };
+    }
+    Rectangle anchor;
+    float dpiScale;
+    protected override void WndProc(ref Message m) {
+        if(m.Msg==0x20) { // WM_SETCURSOR: keep the normal pointer over the panel.
+            Cursor.Current=Cursors.Arrow;
+            m.Result=(IntPtr)1;
+            return;
+        }
+        if(m.Msg==0x21) { m.Result=(IntPtr)3; return; } // MA_NOACTIVATE
+        if(m.Msg==0x201) { // WM_LBUTTONDOWN
+            tip.ResetTip();
+            if(Clicked!=null) Clicked(anchor,dpiScale,light);
+            return;
+        }
+        base.WndProc(ref m);
+    }
     IntPtr parent;
     Font font;
     string label,last;
@@ -327,7 +390,15 @@ class PanelWindow : NativeWindow {
         g.ScaleTransform(scale,scale);
         g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         using(var pen=new Pen(ink,1.3f)) {
-            if(d.icon=="battery") {
+            if(d.icon=="launcher") {
+                pen.Width=1.45f;
+                pen.StartCap=pen.EndCap=System.Drawing.Drawing2D.LineCap.Round;
+                pen.LineJoin=System.Drawing.Drawing2D.LineJoin.Round;
+                for(int i=0;i<3;i++)
+                    g.DrawRectangle(pen,1.5f+i%2*8,-6.5f+i/2*8,5,5);
+                g.DrawLine(pen,9.5f,4,14.5f,4);
+                g.DrawLine(pen,12,1.5f,12,6.5f);
+            } else if(d.icon=="battery") {
                 g.DrawRectangle(pen,1,-4,12,8);
                 g.FillRectangle(ink,14,-2,2,4);
             } else {
@@ -390,7 +461,11 @@ class PanelWindow : NativeWindow {
 
     void PaintLabel(Component[] items,Size size,float scale,bool darkInk) {
         using(var bitmap=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb)) {
-            using(var g=Graphics.FromImage(bitmap)) Render(g,items,font,scale,darkInk,true);
+            using(var g=Graphics.FromImage(bitmap)) {
+                // Layered windows pass fully transparent pixels through to Explorer.
+                g.Clear(Color.FromArgb(1,0,0,0));
+                Render(g,items,font,scale,darkInk,true);
+            }
             var dc=CreateCompatibleDC(IntPtr.Zero);
             if(dc==IntPtr.Zero) throw new InvalidOperationException("CreateCompatibleDC");
             IntPtr bits=IntPtr.Zero, old=IntPtr.Zero;
@@ -414,9 +489,14 @@ class PanelWindow : NativeWindow {
         tip.ResetTip();
         label=last=null;
     }
-    public void Update(Layout l,Component[] items,bool trace) {
+    internal static bool LightTheme() {
+        return Equals(1,Microsoft.Win32.Registry.GetValue(
+            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","SystemUsesLightTheme",1));
+    }
+    public void Update(Layout l,Component[] items,bool trace,bool menuOpen) {
         Layout.Rect b;
-        if(l==null || items.Length==0 || Layout.FindWindow("Shell_TrayWnd",null)!=l.Bar ||
+        if(items.Length==0) items=fallback;
+        if(l==null || Layout.FindWindow("Shell_TrayWnd",null)!=l.Bar ||
             !Layout.GetWindowRect(l.Bar,out b) || !b.Equals(l.Bounds)) { Close(); return; }
         float size=13*l.Scale;
         if(font==null || font.Size!=size) {
@@ -433,14 +513,18 @@ class PanelWindow : NativeWindow {
         int w=labelWidth;
         int height=(int)(28*l.Scale);
         int left,right,y=b.T+(b.B-b.T-height)/2;
-        if(!l.Place(w,out left,out right) || y<b.T) { Close(); return; }
+        if(!l.Place(w,out left,out right)) {
+            if(items==fallback) Close();
+            else Update(l,fallback,trace,menuOpen);
+            return;
+        }
+        if(y<b.T) { Close(); return; }
         int x=right-w;
-        bool darkInk=Equals(1,Microsoft.Win32.Registry.GetValue(
-            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","SystemUsesLightTheme",1));
+        bool darkInk=LightTheme();
         if(parent!=l.Bar) Close();
         if(Handle==IntPtr.Zero) {
             parent=l.Bar;
-            CreateHandle(new CreateParams { Parent=parent,Style=0x44000000,ExStyle=0x080800A0,Width=w,Height=height });
+            CreateHandle(new CreateParams { Parent=parent,Style=0x44000000,ExStyle=0x08080080,Width=w,Height=height });
             AttachThreadInput(GetCurrentThreadId(),GetWindowThreadProcessId(parent,IntPtr.Zero),false);
         }
         if(label!=s || light!=darkInk) {
@@ -448,7 +532,10 @@ class PanelWindow : NativeWindow {
             label=s; light=darkInk;
         }
         if(!SetWindowPos(Handle,IntPtr.Zero,x-b.L,y-b.T,w,height,0x50)) { Close(); return; }
-        tip.Track(l,new Rectangle(x,y,w,height),items,darkInk);
+        anchor=new Rectangle(x,y,w,height);
+        dpiScale=l.Scale;
+        if(menuOpen) tip.ResetTip();
+        else tip.Track(l,anchor,items,darkInk);
         Layout.Rect actual;
         if(trace && Layout.GetWindowRect(Handle,out actual)) {
             var line=String.Format("gap from {0} child [{1},{2},{3},{4}] dpi {5} darkInk {6} {7}",

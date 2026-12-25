@@ -31,7 +31,7 @@ sealed class HoverTip : Form {
         IconSegment symbol=tip.icon==null?(IconSegment)d:tip;
         bool hasTitle=!String.IsNullOrWhiteSpace(tip.title);
         int pad=(int)Math.Ceiling(14*scale), vertical=(int)Math.Ceiling(10*scale);
-        int badge=symbol.icon==null?0:(int)Math.Round((hasTitle?38:32)*scale);
+        int badge=tip.hideIcon || symbol.icon==null?0:(int)Math.Round((hasTitle?38:32)*scale);
         int offset=badge==0?0:badge+(int)Math.Round(11*scale);
         int gap=hasTitle?(int)Math.Ceiling(2*scale):0;
         int limit=Math.Max(1,Math.Min((int)(340*scale),maxWidth-2*pad-offset));

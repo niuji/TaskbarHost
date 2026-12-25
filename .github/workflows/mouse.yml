@@ -1,0 +1,48 @@
+name: Release Mouse plugin
+on:
+  push:
+    tags: ['mouse-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^mouse-v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            throw 'Expected mouse-v1.0.1'
+          }
+          $version = $Matches[1]
+          ./build.ps1 -Test -MouseVersion $version
+          if ([Reflection.AssemblyName]::GetAssemblyName("$PWD/bin/plugins/Mouse.exe").Version.ToString(3) -ne $version) {
+            throw 'Tag and plugin version differ'
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mouse
+          path: |
+            bin/plugins/Mouse.exe
+            bin/plugins/Mouse.update.json
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mouse
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Mouse.exe Mouse.update.json \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "Mouse ${GITHUB_REF_NAME#mouse-}" \
+            --notes "仅更新鼠标插件。首次安装时将两个文件放入 plugins 目录。"

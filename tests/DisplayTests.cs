@@ -14,6 +14,19 @@ class DisplayTests {
         throw new Exception("Accepted "+raw);
     }
     [STAThread] static void Main(string[] args) {
+        UpdateTests.Run();
+        using(var launcher=PanelWindow.Launcher())
+        using(var card=HoverTip.RenderCard(launcher,2,true,720))
+        using(var plain=Display.Parse("{\"text\":\"X\",\"tooltip\":{\"text\":\"点击打开菜单\"}}"))
+        using(var expected=HoverTip.RenderCard(plain,2,true,720)) {
+            Check(launcher.tooltip.text==plain.tooltip.text && launcher.tooltip.title==null &&
+                card.Size==expected.Size,"Text-only launcher tooltip");
+        }
+        var plugins=new[]{new Component{Name="Mouse",Enabled=true},
+            new Component{Name="Clock"},new Component{Name="CPU",Enabled=true}};
+        Check(String.Join(",",PluginMenu.Moved(plugins,0,2))=="Clock,CPU,Mouse","Drag down");
+        Check(String.Join(",",PluginMenu.Moved(plugins,2,0))=="CPU,Mouse,Clock","Drag up");
+        Check(String.Join(",",PluginMenu.Moved(plugins,1,1))=="Mouse,Clock,CPU","No change");
         Reject("12:34:56");
         Reject("?");
         Reject("\"Hello\"");
