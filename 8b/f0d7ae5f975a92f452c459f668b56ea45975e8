@@ -1,0 +1,23 @@
+Host.cs
+  s_8566cbdef81939::t_33ae2bac53d22a 252
+README.md
+  s_8566cbdef81939::t_33ae2bac53d22a 38-40
+.gitignore
+  s_8566cbdef81939::t_33ae2bac53d22a 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "8bf0d7ae5f975a92f452c459f668b56ea45975e8",
+  "prompts": {},
+  "sessions": {
+    "s_8566cbdef81939": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2abc5-9aae-7e40-8e87-93ccb2d3e9f4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "yxjiang <yxjiang@trip.com>"
+    }
+  }
+}
