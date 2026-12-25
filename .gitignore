@@ -1,0 +1,6 @@
+/bin/
+*.log
+/*.png
+/.vs/
+*.user
+/LOCAL-TESTS.md
