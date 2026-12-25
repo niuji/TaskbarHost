@@ -14,6 +14,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 
 只分发或移动整个 bin 目录即可使用。默认构建只生成宿主和 Mouse.exe，plugins/Clock/Clock.cs 仅保留为示例源码。诊断参数 diag 将报告长度、响应头和第 20 索引字节写入标准错误。普通日志 bin\host.log 记录加载、替换、移除与故障，超过约 500 KB 时重置。使用参数 `--trace 30` 运行宿主会额外记录组件文本和物理坐标，并于约 30 秒后自动退出，注意文本可能含敏感信息。
 
+## 自动构建和发布
+
+推送到 `main` 或在 [GitHub Actions](https://github.com/niuji/TaskbarHost/actions/workflows/release.yml) 手动运行 Build and release，会编译 Windows x64 版本并校验压缩包。可以在运行页面下载 `windows-x64` 构建产物。
+
+正式发布时，确认目标提交的构建通过，再为该提交推送新的版本标签。例如在待发布的提交上运行以下命令。
+
+```powershell
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+只有推送形如 `v1.0.1` 的版本标签才会创建公开的 [GitHub Release](https://github.com/niuji/TaskbarHost/releases)，附带 ZIP 和 SHA-256 校验文件。请使用未发布过的版本号。
+
 ## 插件契约和热加载
 
 每个插件的源码独立放在 `plugins/<插件名>/` 下。也可以在其他项目中开发，编译后将单文件 EXE 直接放入 `bin/plugins/` 顶层。
