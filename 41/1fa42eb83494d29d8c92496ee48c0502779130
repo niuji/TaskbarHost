@@ -1,0 +1,21 @@
+.github/workflows/release.yml
+  s_8566cbdef81939::t_cc402604872286 1-72
+README.md
+  s_8566cbdef81939::t_f8422081e0f5fe 17-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.57-trip",
+  "base_commit_sha": "411fa42eb83494d29d8c92496ee48c0502779130",
+  "prompts": {},
+  "sessions": {
+    "s_8566cbdef81939": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2abc5-9aae-7e40-8e87-93ccb2d3e9f4",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "yxjiang <yxjiang@trip.com>"
+    }
+  }
+}
