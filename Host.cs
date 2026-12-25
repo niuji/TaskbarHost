@@ -164,8 +164,7 @@ class Host : ApplicationContext {
                     probe=null;
                 }
                 if(probe==null) probe=Task.Run(()=>Layout.Read());
-                string s=string.Join("   ·   ",active.Values.Where(c=>c.Enabled).Select(c=>c.Value));
-                panel.Update(DateTime.UtcNow<validUntil?layout:null,s,trace);
+                panel.Update(DateTime.UtcNow<validUntil?layout:null,active.Values.Where(c=>c.Enabled).ToArray(),trace);
             } catch(Exception e) { panel.Close(); Log(e.Message); }
         };
         timer.Start();
@@ -280,16 +279,62 @@ class PanelWindow : NativeWindow {
     string label,last;
     bool light;
 
-    void PaintLabel(string s,Size size,bool darkInk) {
-        using(var bitmap=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb)) {
-            using(var g=Graphics.FromImage(bitmap))
-            using(var format=new StringFormat(StringFormat.GenericTypographic)) {
-                format.Alignment=format.LineAlignment=StringAlignment.Center;
-                g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                g.Clear(Color.Transparent);
-                g.DrawString(s,font,darkInk?Brushes.Black:Brushes.White,
-                    new RectangleF(0,0,size.Width,size.Height),format);
+    const int LowBattery = 20;
+    int labelWidth;
+
+    static void DrawMouse(Graphics g, Brush ink, float x, float center, float scale) {
+        var state=g.Save();
+        g.TranslateTransform(x,center);
+        g.ScaleTransform(scale,scale);
+        g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using(var pen=new Pen(ink,1.4f))
+        using(var path=new System.Drawing.Drawing2D.GraphicsPath()) {
+            path.AddArc(1,-8,11,11,180,180);
+            path.AddArc(1,-3,11,11,0,180);
+            path.CloseFigure();
+            g.DrawPath(pen,path);
+            pen.StartCap=pen.EndCap=System.Drawing.Drawing2D.LineCap.Round;
+            g.DrawLine(pen,6.5f,-4.5f,6.5f,-1.5f);
+        }
+        g.Restore(state);
+    }
+
+    // Measurement and painting use identical advances, including separator spaces.
+    internal static int Render(Graphics g, Component[] items, Font font, float scale, bool darkInk, bool paint) {
+        Brush ink=darkInk?Brushes.Black:Brushes.White;
+        float x=3*scale, center=(int)(28*scale)/2f;
+        using(var warning=new SolidBrush(darkInk?Color.FromArgb(183,24,31):Color.FromArgb(255,114,114)))
+        using(var format=new StringFormat(StringFormat.GenericTypographic)) {
+            format.LineAlignment=StringAlignment.Center;
+            format.FormatFlags|=StringFormatFlags.MeasureTrailingSpaces;
+            g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            Action<string,Brush> write=(text,brush)=>{
+                if(paint) g.DrawString(text,font,brush,new PointF(x,center),format);
+                x+=g.MeasureString(text,font,PointF.Empty,format).Width;
+            };
+            for(int i=0;i<items.Length;i++) {
+                if(i>0) write("   ·   ",ink);
+                var item=items[i];
+                string value=item.Value;
+                bool low=false;
+                if(item.Name.Equals("Mouse",StringComparison.OrdinalIgnoreCase)) {
+                    if(paint) DrawMouse(g,ink,x,center,scale);
+                    x+=17*scale;
+                    if(value.StartsWith("鼠标 ",StringComparison.Ordinal)) value=value.Substring(3);
+                    if(value=="Mouse ?") value="?";
+                    int level;
+                    low=value.EndsWith("%",StringComparison.Ordinal) &&
+                        int.TryParse(value.Substring(0,value.Length-1),out level) && level>=0 && level<=LowBattery;
+                }
+                write(value,low?warning:ink);
             }
+        }
+        return (int)Math.Ceiling(x+3*scale);
+    }
+
+    void PaintLabel(Component[] items,Size size,float scale,bool darkInk) {
+        using(var bitmap=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb)) {
+            using(var g=Graphics.FromImage(bitmap)) Render(g,items,font,scale,darkInk,true);
             var dc=CreateCompatibleDC(IntPtr.Zero);
             if(dc==IntPtr.Zero) throw new InvalidOperationException("CreateCompatibleDC");
             IntPtr bits=IntPtr.Zero, old=IntPtr.Zero;
@@ -312,9 +357,9 @@ class PanelWindow : NativeWindow {
         if(Handle!=IntPtr.Zero) DestroyHandle();
         label=last=null;
     }
-    public void Update(Layout l,string s,bool trace) {
+    public void Update(Layout l,Component[] items,bool trace) {
         Layout.Rect b;
-        if(l==null || s.Length==0 || Layout.FindWindow("Shell_TrayWnd",null)!=l.Bar ||
+        if(l==null || items.Length==0 || Layout.FindWindow("Shell_TrayWnd",null)!=l.Bar ||
             !Layout.GetWindowRect(l.Bar,out b) || !b.Equals(l.Bounds)) { Close(); return; }
         float size=13*l.Scale;
         if(font==null || font.Size!=size) {
@@ -322,7 +367,13 @@ class PanelWindow : NativeWindow {
             font=new Font("Microsoft YaHei UI",size,FontStyle.Regular,GraphicsUnit.Pixel);
             label=null;
         }
-        int w=TextRenderer.MeasureText(s,font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width;
+        string s=string.Join(" | ",items.Select(c=>c.Name+"="+c.Value));
+        if(label!=s) {
+            using(var probe=new Bitmap(1,1))
+            using(var g=Graphics.FromImage(probe))
+                labelWidth=Render(g,items,font,l.Scale,true,false);
+        }
+        int w=labelWidth;
         int height=(int)(28*l.Scale);
         int left,right,y=b.T+(b.B-b.T-height)/2;
         if(!l.Place(w,out left,out right) || y<b.T) { Close(); return; }
@@ -336,7 +387,7 @@ class PanelWindow : NativeWindow {
             AttachThreadInput(GetCurrentThreadId(),GetWindowThreadProcessId(parent,IntPtr.Zero),false);
         }
         if(label!=s || light!=darkInk) {
-            PaintLabel(s,new Size(w,height),darkInk);
+            PaintLabel(items,new Size(w,height),l.Scale,darkInk);
             label=s; light=darkInk;
         }
         if(!SetWindowPos(Handle,IntPtr.Zero,x-b.L,y-b.T,w,height,0x50)) { Close(); return; }
