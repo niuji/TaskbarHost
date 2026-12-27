@@ -271,14 +271,32 @@ class Layout {
         return false;
     }
     public float Scale;
+    // The host runs one probe at a time. Keep only the taskbar root between probes.
+    static AutomationElement taskbar;
+    static IntPtr taskbarHandle;
     public static Layout Read() {
         var h=FindWindow("Shell_TrayWnd",null);
         Rect b;
+        if(h!=taskbarHandle) taskbar=null;
         if(h==IntPtr.Zero || !IsWindowVisible(h) || !GetWindowRect(h,out b) || b.R-b.L<b.B-b.T) return null;
-        var a=AutomationElement.FromHandle(h);
+        if(taskbar==null) {
+            taskbar=AutomationElement.FromHandle(h);
+            taskbarHandle=h;
+        }
+        try {
+            var result=ReadElements(taskbar,h,b);
+            if(result==null) taskbar=null;
+            return result;
+        } catch {
+            // Explorer can invalidate a provider even when the HWND is reused.
+            taskbar=null;
+            throw;
+        }
+    }
+    static Layout ReadElements(AutomationElement a,IntPtr h,Rect b) {
         var occupied=new List<Tuple<int,int>>();
         bool start=false; int tray=b.R;
-        var cache=new CacheRequest(); {
+        var cache=new CacheRequest { AutomationElementMode=AutomationElementMode.None }; {
             cache.Add(AutomationElement.ProcessIdProperty);
             cache.Add(AutomationElement.ClassNameProperty);
             cache.Add(AutomationElement.AutomationIdProperty);
